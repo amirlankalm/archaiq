@@ -42,8 +42,8 @@ WHISPER_MODEL   = "mlx-community/whisper-medium"
 WHISPER_LANG    = "kk"       # Kazakh BCP-47 language code
 SAMPLE_RATE     = 16_000     # Must match audio_capture.py
 
-# A short Kazakh seed sentence helps the decoder stay in Kazakh
-INITIAL_PROMPT  = "Қазақстанның тарихы мен мәдениеті туралы:"
+# A strong Kazakh seed helps the decoder stay firmly in Kazakh
+INITIAL_PROMPT  = "Сәлем. Бұл қазақ тіліндегі мәтін. Мен қазақша сөйлеп тұрмын."
 
 # Silence filter — segments below this probability are treated as non-speech
 NO_SPEECH_THRESHOLD = 0.60

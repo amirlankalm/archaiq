@@ -28,13 +28,25 @@ import asyncio
 import gc
 import sys
 import time
+import os
+import math
 from typing import Optional
+
+# Suppress HuggingFace and Transformers noise before anything else imports them
+os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
+os.environ["TRANSFORMERS_VERBOSITY"] = "error"
+os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
+os.environ["TOKENIZERS_PARALLELISM"] = "false"
+
+import warnings
+warnings.filterwarnings("ignore")
 
 from loguru import logger
 from rich.console import Console
 from rich.panel import Panel
-from rich.table import Table
 from rich.text import Text
+from rich.live import Live
+from rich.align import Align
 
 # --- Project modules ---
 from audio_capture import AudioCapture
@@ -57,7 +69,7 @@ logger.add(
         "<cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> — "
         "<level>{message}</level>"
     ),
-    level="DEBUG",
+    level="ERROR", # Hid DEBUG and INFO logs to clean up the terminal view
     colorize=True,
 )
 
@@ -99,54 +111,87 @@ class ArchaiqPipeline:
 
     async def startup(self) -> bool:
         """
-        Initialise all subsystems.  Returns False if any critical check fails.
+        Initialise all subsystems with a clean, animated loading orb.
+        Returns False if any critical check fails.
         """
-        console.print(
-            Panel(
-                "[bold magenta]🤖 Archaiq — Қазақ дауысты AI роботы[/bold magenta]\n"
-                "[dim]Initialising subsystems…[/dim]",
-                border_style="magenta",
-            )
-        )
+        colors = ["#ff7eb3", "#ff758c", "#ff7eb3", "#ff9ca7", "#ffc3a0", "#ffafbd"]
+        start_t = time.time()
+        
+        status_text = "Жүйе іске қосылуда..."
+        startup_failed = False
+        error_msg = ""
+        
+        with Live(auto_refresh=False, transient=True) as live:
+            # We spin up a background task to drive the animation so we can await the actual loading tasks.
+            async def animate_loader():
+                nonlocal status_text
+                while not startup_done:
+                    t = time.time() - start_t
+                    r = 8.0 + 2.5 * math.sin(t * 12)
+                    
+                    lines = []
+                    for y in range(-8, 9):
+                        row = ""
+                        for x in range(-16, 17):
+                            d = math.sqrt(x*x + y*y*4)
+                            if d <= r:
+                                if d < r * 0.4: row += "█"
+                                elif d < r * 0.7: row += "▓"
+                                elif d < r * 0.9: row += "▒"
+                                else: row += "░"
+                            else:
+                                row += " "
+                        lines.append(row)
+                        
+                    c_idx = int(t * 4) % len(colors)
+                    color = colors[c_idx]
+                    
+                    output = "\n".join(lines)
+                    display_str = f"[{color}]{output}[/{color}]\n\n[bold white]{status_text}[/bold white]"
+                    live.update(Align.center(display_str), refresh=True)
+                    await asyncio.sleep(0.05)
 
-        # 1. Health-check Ollama (blocking until it passes or times out)
-        console.print("[yellow]⏳ Checking Ollama health…[/yellow]")
-        ok = await self.llm_engine.health_check()
-        if not ok:
-            console.print(
-                "[red]❌ Ollama is not running or model is missing.\n"
-                "   Run: ollama run qwen2.5:7b[/red]"
-            )
+            startup_done = False
+            anim_task = asyncio.create_task(animate_loader())
+            
+            try:
+                # 1. Ollama health check
+                status_text = "Ollama моделі тексерілуде (qwen2.5:7b)..."
+                ok = await self.llm_engine.health_check()
+                if not ok:
+                    startup_failed = True
+                    error_msg = "❌ Ollama is not running or model is missing. Run: ollama run qwen2.5:7b"
+                    return False
+                    
+                # 2. RAG Knowledge base
+                status_text = "Білiм қоры жүктелуде (RAG)..."
+                # To avoid blocking the event loop and freezing the animation, run KB setup in a thread:
+                self.knowledge_base = KnowledgeBase()
+                if RESET_KB:
+                    await asyncio.to_thread(self.knowledge_base.reset)
+                await asyncio.to_thread(self.knowledge_base.ingest_directory, DATA_DIR)
+                
+                # 3. Whisper ASR
+                status_text = "Дауыс тану жүйесі қосылуда (Whisper)..."
+                await self.transcriber.warm_up()
+                
+                # 4. TTS Speaker
+                status_text = "Сөйлеу жүйесі бапталуда (TTS)..."
+                await self.speaker.warm_up()
+                
+            finally:
+                startup_done = True
+                await anim_task
+
+        if startup_failed:
+            console.print(f"[red]{error_msg}[/red]")
             return False
-        console.print("[green]✅ Ollama is healthy.[/green]")
-
-        # 2. Load and index the knowledge base
-        console.print("[yellow]⏳ Loading knowledge base…[/yellow]")
-        self.knowledge_base = KnowledgeBase()
-        if RESET_KB:
-            self.knowledge_base.reset()
-        docs_added = self.knowledge_base.ingest_directory(DATA_DIR)
-        console.print(
-            f"[green]✅ Knowledge base ready — "
-            f"{self.knowledge_base.count()} chunks "
-            f"({docs_added} newly indexed).[/green]"
-        )
-
-        # 3. Warm up ASR (loads Whisper model silently)
-        console.print("[yellow]⏳ Warming up Whisper ASR…[/yellow]")
-        await self.transcriber.warm_up()
-        console.print("[green]✅ Whisper warmed up.[/green]")
-
-        # 4. Warm up TTS
-        console.print("[yellow]⏳ Warming up TTS…[/yellow]")
-        await self.speaker.warm_up()
-        console.print("[green]✅ TTS ready.[/green]")
 
         console.print(
             Panel(
-                "[bold green]🚀 All systems nominal. Starting voice loop.[/bold green]\n\n"
-                "[dim]Press [ENTER] to start recording, then [ENTER] again to stop.[/dim]\n"
-                "[dim]Press Ctrl+C to exit.[/dim]",
+                "[bold green]✨ Archaiq — Қазақ дауысты AI роботы дайын[/bold green]\n\n"
+                "[dim]Сөйлеу үшін [ENTER] басыңыз. Аяқтаған соң қайтадан [ENTER] басыңыз.[/dim]\n"
+                "[dim]Шығу үшін Ctrl+C басыңыз.[/dim]",
                 border_style="green",
             )
         )
@@ -237,7 +282,7 @@ class ArchaiqPipeline:
             timings["turn_total_s"] = time.perf_counter() - t_turn_start
 
             # --- Latency Report -------------------------------------------
-            self._print_latency_report(timings, sentence_count)
+            # self._print_latency_report(timings, sentence_count)
 
             # Force GC between turns to prevent memory accumulation
             gc.collect()
