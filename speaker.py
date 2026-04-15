@@ -1,27 +1,22 @@
 """
 speaker.py — Text-to-Speech (TTS) Output
 ==========================================
-Converts text to speech using macOS's built-in `say` command.
+Uses macOS `say` command as an async subprocess — one process per sentence,
+isolated, sequential, zero threading bugs.
 
-WHY `say` INSTEAD OF pyttsx3:
-  pyttsx3 wraps NSSpeechSynthesizer but runs it on arbitrary asyncio thread-pool
-  workers — when sentences arrive fast from the LLM stream, multiple engine
-  instances fight each other, causing cutoffs, restarts, and silence.
+Voice selection order:
+  1. Aru (kk_KZ)    — native Kazakh Siri voice, ALREADY installed on this Mac
+  2. Milena (ru_RU) — Russian Cyrillic voice (good Kazakh pronunciation)
+  3. Samantha       — English fallback
 
-  macOS `say` is the same NSSpeechSynthesizer exposed as a subprocess.
-  Each call is a fresh, isolated process — no shared state, no threading bugs,
-  perfectly sequential. It blocks until the audio is fully played, then exits.
-
-Voice priority:
-  1. "Aizhan"  — native Kazakh voice (install in System Settings → Spoken Content)
-  2. "Samantha" — English fallback (always present on macOS)
-  The voice is detected once at startup and reused every call.
-
-Hot-swappable: change `main.py` to use `KokoroSpeaker` for neural TTS later.
+WHY NOT pyttsx3:
+  pyttsx3 calls NSSpeechSynthesizer from asyncio thread-pool workers — when
+  sentences arrive fast from the LLM stream, multiple engine instances race,
+  causing cutoffs, restarts, and 2ms "spoken" timings (engine queued but
+  didn't wait). Subprocess `say` is isolated per sentence — can't conflict.
 """
 
 import asyncio
-import shutil
 import subprocess
 from abc import ABC, abstractmethod
 from typing import Optional
@@ -31,14 +26,11 @@ from rich.console import Console
 
 console = Console()
 
-# Minimum characters before we bother synthesising a fragment.
-# This prevents the TTS from firing on "Иә." or "Жоқ." isolated utterances
-# that would sound choppy — they get buffered into the next sentence instead.
-MIN_SPEAK_LENGTH = 15
+MIN_SPEAK_LENGTH = 15   # Chars — skip fragments shorter than this
 
 
 # ---------------------------------------------------------------------------
-# Abstract base — defines the interface every backend must satisfy
+# Abstract base
 # ---------------------------------------------------------------------------
 
 class Speaker(ABC):
@@ -48,60 +40,60 @@ class Speaker(ABC):
 
 
 # ---------------------------------------------------------------------------
-# Backend: macOS `say` — stable, offline, no dependencies
+# MacSpeaker — macOS `say` subprocess
 # ---------------------------------------------------------------------------
 
 class MacSpeaker(Speaker):
     """
-    Calls /usr/bin/say as a subprocess for each sentence.
+    Speaks text via `say` subprocess — isolated per sentence, async-safe.
 
-    Why subprocess per sentence and not one long process?
-      • Each `say` call is isolated — a crash or cutoff doesn't affect the next.
-      • We get natural inter-sentence pauses for free.
-      • asyncio.create_subprocess_exec lets the event loop stay live while audio plays.
-
-    Rate: 160 words/min is slightly slower than default (200) — clearer for Kazakh.
+    With `Aru (kk_KZ)` Siri voice installed, Kazakh Cyrillic is pronounced
+    correctly at a natural, intelligible pace.
     """
 
-    KAZAKH_VOICES  = ["Aizhan", "Medet", "Madina"]   # In priority order
-    FALLBACK_VOICE = "Samantha"
+    # Priority order — first match wins
+    VOICE_PRIORITY = [
+        "Aru",           # kk_KZ — Kazakh Siri voice (installed on this machine)
+        "Milena",        # ru_RU — Russian Cyrillic fallback
+        "Yuri",          # ru_RU — Russian male fallback
+        "Katya",         # ru_RU
+        "Samantha",      # en_US — last resort
+    ]
 
-    def __init__(self, rate: int = 160):
+    def __init__(self, rate: int = 145):
+        """
+        rate: words-per-minute. 145 = natural conversational pace.
+              Slower than default (200) — sounds more human, easier to follow.
+        """
         self._rate  = rate
         self._voice = self._find_best_voice()
-        logger.info(f"[TTS] MacSpeaker ready — voice='{self._voice}', rate={rate}")
-
-    # -----------------------------------------------------------------------
+        logger.info(f"[TTS] MacSpeaker ready — voice='{self._voice}', rate={rate} wpm")
 
     def _find_best_voice(self) -> str:
-        """Scan `say -v ?` output and return the best available voice."""
+        """Scan `say -v ?` and return the highest-priority available voice."""
         try:
             out = subprocess.check_output(["say", "-v", "?"], text=True, timeout=5)
-            lines = out.lower()
-            for candidate in self.KAZAKH_VOICES:
-                if candidate.lower() in lines:
-                    logger.info(f"[TTS] Found Kazakh voice: {candidate}")
-                    return candidate
+            installed = [line.split()[0] for line in out.splitlines() if line.strip()]
+            for candidate in self.VOICE_PRIORITY:
+                for name in installed:
+                    if name.lower().startswith(candidate.lower()):
+                        logger.info(f"[TTS] Selected voice: '{name}'")
+                        return name
         except Exception as exc:
             logger.warning(f"[TTS] Could not query voices: {exc}")
 
-        logger.warning(
-            f"[TTS] Kazakh voice not found — using '{self.FALLBACK_VOICE}'. "
-            "Install 'Aizhan' in System Settings → Accessibility → Spoken Content → Manage Voices."
-        )
-        return self.FALLBACK_VOICE
+        logger.warning("[TTS] Falling back to 'Samantha' (English)")
+        return "Samantha"
 
     async def speak(self, text: str) -> None:
-        """Speak *text* using `say`.  Awaits until audio finishes playing."""
+        """Speak *text*. Awaits until audio fully finishes — clean, sequential."""
         text = text.strip()
         if not text or len(text) < MIN_SPEAK_LENGTH:
             return
 
         console.print(f"[bold cyan]🔊 Archaiq:[/bold cyan] {text}")
-        logger.debug(f"[TTS] Speaking ({len(text)} chars): {text!r}")
 
         try:
-            # asyncio subprocess — non-blocking while audio plays
             proc = await asyncio.create_subprocess_exec(
                 "say",
                 "-v", self._voice,
@@ -110,32 +102,30 @@ class MacSpeaker(Speaker):
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
             )
-            await proc.wait()   # Blocks this coroutine but NOT the event loop
+            await proc.wait()
         except Exception as exc:
             logger.error(f"[TTS] say command failed: {exc}")
 
     async def warm_up(self) -> None:
-        """Speak a silent char to pre-load the voice engine."""
+        """Pre-load the voice engine with a silent phrase."""
         proc = await asyncio.create_subprocess_exec(
-            "say", "-v", self._voice, "-r", str(self._rate), " ",
+            "say", "-v", self._voice, "-r", str(self._rate), "Сәлем",
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,
         )
         await proc.wait()
-        logger.success("[TTS] Warm-up complete.")
+        logger.success(f"[TTS] Voice '{self._voice}' warmed up.")
 
 
 # ---------------------------------------------------------------------------
-# Backend stub: Kokoro neural TTS (swap in for higher quality)
+# Stub for future neural TTS (Kokoro, Coqui, etc.)
 # ---------------------------------------------------------------------------
-# Uncomment when ready:
-#
 # class KokoroSpeaker(Speaker):
+#     """Swap in for high-quality neural TTS. Same interface, no other changes."""
 #     def __init__(self, voice="af_heart"):
 #         from kokoro_onnx import Kokoro
 #         self._k = Kokoro("kokoro-v1.0.onnx", "voices-v1.0.bin")
 #         self._voice = voice
-#
 #     async def speak(self, text):
 #         import sounddevice as sd
 #         samples, sr = await asyncio.to_thread(
@@ -146,7 +136,7 @@ class MacSpeaker(Speaker):
 
 
 # ---------------------------------------------------------------------------
-# Module-level convenience
+# Convenience singleton
 # ---------------------------------------------------------------------------
 
 _speaker: Optional[Speaker] = None
@@ -159,7 +149,7 @@ async def speak(text: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# CLI test
+# Test
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
     async def _test():
@@ -167,11 +157,10 @@ if __name__ == "__main__":
         await s.warm_up()
         for phrase in [
             "Сәлем! Мен Архаиқпын.",
-            "Қазақстанның астанасы — Астана қаласы.",
-            "Абайдың өлеңдері — қазақ әдебиетінің ең биік шыңы.",
+            "Абай Құнанбайұлы — қазақтың ұлы ақыны.",
+            "Домбыра — қазақ халқының жаны мен рухы.",
         ]:
-            console.print(f"[dim]Speaking:[/dim] {phrase}")
+            console.print(f"[dim]▶[/dim] {phrase}")
             await s.speak(phrase)
-            await asyncio.sleep(0.3)
 
     asyncio.run(_test())

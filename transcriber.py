@@ -34,11 +34,11 @@ from loguru import logger
 # Configuration
 # ---------------------------------------------------------------------------
 
-# Swap model here to trade speed for accuracy:
-#   "mlx-community/whisper-small"              — fastest, ~200 MB, less accurate
-#   "mlx-community/whisper-medium"             — good balance, ~450 MB
-#   "mlx-community/whisper-large-v3-turbo"     — best accuracy, ~800 MB  ← DEFAULT
-WHISPER_MODEL   = "mlx-community/whisper-large-v3-turbo"
+# Swap model to trade speed vs accuracy:
+#   whisper-small   (~240 MB) fastest, decent Kazakh
+#   whisper-medium  (~450 MB) great balance  ← DEFAULT
+#   whisper-large-v3-turbo (~800 MB) highest accuracy but slow
+WHISPER_MODEL   = "mlx-community/whisper-medium"
 WHISPER_LANG    = "kk"       # Kazakh BCP-47 language code
 SAMPLE_RATE     = 16_000     # Must match audio_capture.py
 
