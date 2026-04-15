@@ -1,0 +1,19 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.pyo
+*.egg-info/
+dist/
+build/
+
+# Environment
+.env
+
+# Archaiq runtime artifacts
+chroma_db/
+*.wav
+*.mp3
+
+# macOS
+.DS_Store

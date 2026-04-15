@@ -1,0 +1,46 @@
+# =============================================================================
+# Archaiq - Voice-to-Voice Kazakh AI Robot
+# Requirements for Apple Silicon (M4, 16GB Unified Memory)
+# Python: 3.12  (NOT 3.13/3.14 — torch/mlx don't have wheels yet)
+# =============================================================================
+# Install:
+#   python3.12 -m venv .venv
+#   source .venv/bin/activate
+#   pip install -r requirements.txt
+
+# --- Core utilities ---
+python-dotenv==1.0.1
+
+# --- ASR: mlx-whisper (Apple Silicon, runs on ANE via Metal) ---
+mlx-whisper>=0.4.1
+mlx>=0.22.0
+
+# --- LLM Client: Ollama ---
+ollama>=0.2.1
+httpx>=0.27.0
+
+# --- RAG: Vector store + embeddings ---
+chromadb>=0.5.0
+sentence-transformers>=3.0.0
+
+# PyTorch — standard pip wheel includes Metal/MPS on macOS arm64
+# Do NOT use the nightly or CUDA builds.
+torch>=2.3.0
+torchvision>=0.18.0
+
+# PDF ingestion
+pypdf>=4.0.0
+
+# --- Audio I/O ---
+sounddevice>=0.4.7
+soundfile>=0.12.1
+numpy>=1.26.0,<2.0          # <2.0 keeps compatibility with torch 2.3
+
+# --- TTS (MVP) ---
+pyttsx3>=2.90
+pyobjc-core>=10.0
+pyobjc-framework-Cocoa>=10.0
+
+# --- Logging & terminal UI ---
+rich>=13.7.0
+loguru>=0.7.2
