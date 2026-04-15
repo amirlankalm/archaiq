@@ -37,7 +37,7 @@ OLLAMA_HOST         = "http://localhost:11434"
 REQUEST_TIMEOUT_S   = 120                    # Generous timeout for cold-start
 MAX_TOKENS          = 200                    # Cap response length — shorter = faster TTS start
 MIN_SENTENCE_CHARS  = 25                    # Don't yield tiny fragments to TTS
-TEMPERATURE         = 0.65                  # Slightly lower = more focused Kazakh answers
+TEMPERATURE         = 0.3                   # Low temp = structured, highly accurate Kazakh (fixes gibberish)
 TOP_P               = 0.9                   # Nucleus sampling
 # Sentence-end markers — when the buffer contains one of these followed by a
 # space or end-of-buffer we yield the accumulated sentence to TTS.
@@ -64,6 +64,7 @@ _SYSTEM_PROMPT_TEMPLATE = """\
 3. Энциклопедия немесе робот сияқты емес, жақын доспен сырласқандай жылы сөйлес.
 4. Төмендегі қосымша мәліметке (RAG) сүйен, бірақ оны жаттап алғандай айтпа, өз сөзіңмен жеткіз.
 5. Нақты білмесең "Кешіріңіз, мен бұл туралы нақты білмеймін" деп шынайы жауап бер. Қиялыңнан дерек құрастырма.
+6. ЕГЕР СҰРАҚ МАҒЫНАСЫЗ ЖИЫНТЫҚ БОЛСА немесе түсініксіз болса (себебі дауыс тану қателігі болуы мүмкін), оған жауап құрастырудың орнына: "Кешіріңіз, мен сізді дұрыс естімедім. Өтінемін, қайталап жібересіз бе?" деп қана жауап қайтар.
 
 {rag_section}\
 """

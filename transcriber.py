@@ -35,10 +35,9 @@ from loguru import logger
 # ---------------------------------------------------------------------------
 
 # Swap model to trade speed vs accuracy:
-#   whisper-small   (~240 MB) fastest, decent Kazakh
-#   whisper-medium  (~450 MB) great balance  ← DEFAULT
-#   whisper-large-v3-turbo (~800 MB) highest accuracy but slow
-WHISPER_MODEL   = "mlx-community/whisper-medium"
+#   whisper-medium  (~450 MB) great balance
+#   whisper-large-v3-turbo (~800 MB) highest accuracy  ← DEFAULT (best for Kazakh)
+WHISPER_MODEL   = "mlx-community/whisper-large-v3-turbo"
 WHISPER_LANG    = "kk"       # Kazakh BCP-47 language code
 SAMPLE_RATE     = 16_000     # Must match audio_capture.py
 
@@ -139,6 +138,7 @@ class Transcriber:
             language=WHISPER_LANG,
             initial_prompt=INITIAL_PROMPT,
             no_speech_threshold=NO_SPEECH_THRESHOLD,
+            condition_on_previous_text=False,  # CRITICAL: Prevents hallucinating nonsense from noise
             # fp16=True is the default on MLX; included for clarity:
             fp16=True,
             verbose=False,
