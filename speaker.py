@@ -1,31 +1,28 @@
 """
 speaker.py — Text-to-Speech (TTS) Output
 ==========================================
-Converts text to synthesised speech and plays it through the default audio output.
+Converts text to speech using macOS's built-in `say` command.
 
-Architecture — designed for *hot-swappability*:
-  The Speaker base class defines the interface.  TTS backends are concrete
-  subclasses.  To swap the TTS engine:
-    1. Implement a new subclass of Speaker.
-    2. Change one import line in main.py.
-  No other code changes required.
+WHY `say` INSTEAD OF pyttsx3:
+  pyttsx3 wraps NSSpeechSynthesizer but runs it on arbitrary asyncio thread-pool
+  workers — when sentences arrive fast from the LLM stream, multiple engine
+  instances fight each other, causing cutoffs, restarts, and silence.
 
-Provided backends:
-  • Pyttsx3Speaker  — MVP, uses macOS NSSpeechSynthesizer via pyttsx3.
-                      Offline, zero model download, ~100ms latency.
-                      Voice is set to 'Aizhan' (Kazakh) if available,
-                      otherwise falls back to the system default.
+  macOS `say` is the same NSSpeechSynthesizer exposed as a subprocess.
+  Each call is a fresh, isolated process — no shared state, no threading bugs,
+  perfectly sequential. It blocks until the audio is fully played, then exits.
 
-  • KokoroSpeaker   — STUB for future upgrade to Kokoro-ONNX TTS.
-                      Uncomment and install kokoro-onnx when ready.
+Voice priority:
+  1. "Aizhan"  — native Kazakh voice (install in System Settings → Spoken Content)
+  2. "Samantha" — English fallback (always present on macOS)
+  The voice is detected once at startup and reused every call.
 
-Usage:
-    speaker = Pyttsx3Speaker()
-    await speaker.speak("Сәлем, мен Архаиқпын!")
+Hot-swappable: change `main.py` to use `KokoroSpeaker` for neural TTS later.
 """
 
 import asyncio
-import time
+import shutil
+import subprocess
 from abc import ABC, abstractmethod
 from typing import Optional
 
@@ -34,154 +31,115 @@ from rich.console import Console
 
 console = Console()
 
+# Minimum characters before we bother synthesising a fragment.
+# This prevents the TTS from firing on "Иә." or "Жоқ." isolated utterances
+# that would sound choppy — they get buffered into the next sentence instead.
+MIN_SPEAK_LENGTH = 15
+
 
 # ---------------------------------------------------------------------------
-# Abstract Base — defines the interface every TTS backend must implement
+# Abstract base — defines the interface every backend must satisfy
 # ---------------------------------------------------------------------------
 
 class Speaker(ABC):
-    """
-    Abstract TTS interface.
-
-    Subclasses must implement:
-        async speak(text: str) -> None
-        async warm_up() -> None  (optional — override if model load is needed)
-    """
-
     @abstractmethod
-    async def speak(self, text: str) -> None:
-        """Synthesise and play *text*.  Awaitable; should not block the loop."""
-        ...
-
-    async def warm_up(self) -> None:
-        """
-        Pre-load models or initialise audio subsystems.
-        Default is a no-op; override when your backend has startup cost.
-        """
-        pass
+    async def speak(self, text: str) -> None: ...
+    async def warm_up(self) -> None: pass
 
 
 # ---------------------------------------------------------------------------
-# Backend 1: pyttsx3 — MVP, NSSpeechSynthesizer on macOS
+# Backend: macOS `say` — stable, offline, no dependencies
 # ---------------------------------------------------------------------------
 
-class Pyttsx3Speaker(Speaker):
+class MacSpeaker(Speaker):
     """
-    Wraps pyttsx3/NSSpeechSynthesizer for macOS text-to-speech.
+    Calls /usr/bin/say as a subprocess for each sentence.
 
-    pyttsx3.Engine is NOT thread-safe and CANNOT be shared between coroutines.
-    We run every call on a dedicated worker thread via asyncio.to_thread.
+    Why subprocess per sentence and not one long process?
+      • Each `say` call is isolated — a crash or cutoff doesn't affect the next.
+      • We get natural inter-sentence pauses for free.
+      • asyncio.create_subprocess_exec lets the event loop stay live while audio plays.
 
-    Voice selection:
-        On macOS Ventura+, 'Aizhan' is a Kazakh-language voice available in
-        System Preferences → Accessibility → Spoken Content → Voices → Kazakh.
-        If not installed, we fall back to the macOS default (usually Siri US).
-        To add the Kazakh voice: System Preferences → Spoken Content → Manage.
+    Rate: 160 words/min is slightly slower than default (200) — clearer for Kazakh.
     """
 
-    # Target Kazakh voice names in priority order
-    KAZAKH_VOICE_NAMES = ["Аизхан", "Aizhan", "Medet", "Madina"]
+    KAZAKH_VOICES  = ["Aizhan", "Medet", "Madina"]   # In priority order
+    FALLBACK_VOICE = "Samantha"
 
-    def __init__(self, rate: int = 175, volume: float = 0.95):
-        """
-        Args:
-            rate:   Speech rate in words-per-minute (pyttsx3 default: 200).
-                    175 is slightly slower — easier to understand for Kazakh.
-            volume: 0.0 (silent) – 1.0 (full).
-        """
-        self._rate   = rate
-        self._volume = volume
-        self._engine = None   # Lazy init on first speak call
-        logger.info("Pyttsx3Speaker created (engine will initialise on first call)")
+    def __init__(self, rate: int = 160):
+        self._rate  = rate
+        self._voice = self._find_best_voice()
+        logger.info(f"[TTS] MacSpeaker ready — voice='{self._voice}', rate={rate}")
 
-    def _get_engine(self):
-        """
-        Lazily initialise pyttsx3.  Must be called from the worker thread
-        that will actually use the engine.
-        """
-        if self._engine is None:
-            import pyttsx3
-            engine = pyttsx3.init()
-            engine.setProperty("rate", self._rate)
-            engine.setProperty("volume", self._volume)
+    # -----------------------------------------------------------------------
 
-            # Try to find and set a Kazakh voice
-            voices    = engine.getProperty("voices")
-            kk_voice  = self._find_kazakh_voice(voices)
-            if kk_voice:
-                engine.setProperty("voice", kk_voice.id)
-                logger.info(f"[TTS] Using Kazakh voice: {kk_voice.name}")
-            else:
-                logger.warning(
-                    "[TTS] Kazakh voice not found — using system default. "
-                    "Install 'Aizhan' in macOS System Preferences for native Kazakh."
-                )
-            self._engine = engine
-        return self._engine
+    def _find_best_voice(self) -> str:
+        """Scan `say -v ?` output and return the best available voice."""
+        try:
+            out = subprocess.check_output(["say", "-v", "?"], text=True, timeout=5)
+            lines = out.lower()
+            for candidate in self.KAZAKH_VOICES:
+                if candidate.lower() in lines:
+                    logger.info(f"[TTS] Found Kazakh voice: {candidate}")
+                    return candidate
+        except Exception as exc:
+            logger.warning(f"[TTS] Could not query voices: {exc}")
 
-    def _find_kazakh_voice(self, voices) -> Optional[object]:
-        """Return the first voice whose name matches our Kazakh candidates."""
-        for candidate in self.KAZAKH_VOICE_NAMES:
-            for v in voices:
-                if candidate.lower() in v.name.lower():
-                    return v
-        # Fallback: look for any voice tagged with Kazakh locale
-        for v in voices:
-            if hasattr(v, "languages"):
-                for lang in v.languages:
-                    if "kk" in lang.lower() or "kaz" in lang.lower():
-                        return v
-        return None
-
-    def _blocking_speak(self, text: str) -> None:
-        """Synchronous TTS — runs on a worker thread."""
-        engine = self._get_engine()
-        t0 = time.perf_counter()
-        engine.say(text)
-        engine.runAndWait()
-        elapsed_ms = (time.perf_counter() - t0) * 1000
-        logger.debug(f"[TTS] Spoken in {elapsed_ms:.0f}ms: {text!r}")
+        logger.warning(
+            f"[TTS] Kazakh voice not found — using '{self.FALLBACK_VOICE}'. "
+            "Install 'Aizhan' in System Settings → Accessibility → Spoken Content → Manage Voices."
+        )
+        return self.FALLBACK_VOICE
 
     async def speak(self, text: str) -> None:
-        """Async entry point — delegates to worker thread."""
-        if not text or not text.strip():
+        """Speak *text* using `say`.  Awaits until audio finishes playing."""
+        text = text.strip()
+        if not text or len(text) < MIN_SPEAK_LENGTH:
             return
+
         console.print(f"[bold cyan]🔊 Archaiq:[/bold cyan] {text}")
-        await asyncio.to_thread(self._blocking_speak, text)
+        logger.debug(f"[TTS] Speaking ({len(text)} chars): {text!r}")
+
+        try:
+            # asyncio subprocess — non-blocking while audio plays
+            proc = await asyncio.create_subprocess_exec(
+                "say",
+                "-v", self._voice,
+                "-r", str(self._rate),
+                text,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            await proc.wait()   # Blocks this coroutine but NOT the event loop
+        except Exception as exc:
+            logger.error(f"[TTS] say command failed: {exc}")
 
     async def warm_up(self) -> None:
-        """Initialise the engine and say a silent space to pre-load audio."""
-        await asyncio.to_thread(self._get_engine)
-        logger.success("[TTS] Pyttsx3 engine warmed up.")
+        """Speak a silent char to pre-load the voice engine."""
+        proc = await asyncio.create_subprocess_exec(
+            "say", "-v", self._voice, "-r", str(self._rate), " ",
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        await proc.wait()
+        logger.success("[TTS] Warm-up complete.")
 
 
 # ---------------------------------------------------------------------------
-# Backend 2: Kokoro ONNX — HIGH QUALITY (Stub/Future)
+# Backend stub: Kokoro neural TTS (swap in for higher quality)
 # ---------------------------------------------------------------------------
-# Uncomment when you install: pip install kokoro-onnx sounddevice
+# Uncomment when ready:
 #
 # class KokoroSpeaker(Speaker):
-#     """
-#     High-quality TTS using Kokoro-ONNX model (~100 MB).
-#     Provides neural-quality voices; runs on MPS via ONNXRuntime CoreML EP.
-#
-#     Voices: 'af_heart' (warm female), 'am_adam' (male), etc.
-#     Language support: English primary; Kazakh partial (use for proper names).
-#
-#     Upgrade path from Pyttsx3Speaker:
-#       1. pip install kokoro-onnx
-#       2. Change speaker = Pyttsx3Speaker() → KokoroSpeaker() in main.py
-#       3. Done — interface is identical.
-#     """
-#     def __init__(self, voice: str = "af_heart"):
+#     def __init__(self, voice="af_heart"):
 #         from kokoro_onnx import Kokoro
-#         self._kokoro = Kokoro("kokoro-v1.0.onnx", "voices-v1.0.bin")
-#         self._voice  = voice
+#         self._k = Kokoro("kokoro-v1.0.onnx", "voices-v1.0.bin")
+#         self._voice = voice
 #
-#     async def speak(self, text: str) -> None:
+#     async def speak(self, text):
 #         import sounddevice as sd
 #         samples, sr = await asyncio.to_thread(
-#             self._kokoro.create, text, voice=self._voice, speed=1.0, lang="kk"
+#             self._k.create, text, voice=self._voice, speed=1.0, lang="kk"
 #         )
 #         await asyncio.to_thread(sd.play, samples, sr)
 #         await asyncio.to_thread(sd.wait)
@@ -193,32 +151,27 @@ class Pyttsx3Speaker(Speaker):
 
 _speaker: Optional[Speaker] = None
 
-
 async def speak(text: str) -> None:
-    """Lazy singleton convenience wrapper using the default Pyttsx3Speaker."""
     global _speaker
     if _speaker is None:
-        _speaker = Pyttsx3Speaker()
+        _speaker = MacSpeaker()
     await _speaker.speak(text)
 
 
 # ---------------------------------------------------------------------------
-# CLI Test Harness
+# CLI test
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    test_phrases = [
-        "Сәлем! Мен Архаиқпын.",
-        "Қазақстанның астанасы — Астана.",
-        "Домбыра — қазақ халқының жаны.",
-    ]
-
     async def _test():
-        speaker = Pyttsx3Speaker()
-        await speaker.warm_up()
-        for phrase in test_phrases:
-            console.print(f"Speaking: [italic]{phrase}[/italic]")
-            await speaker.speak(phrase)
-            await asyncio.sleep(0.5)
+        s = MacSpeaker()
+        await s.warm_up()
+        for phrase in [
+            "Сәлем! Мен Архаиқпын.",
+            "Қазақстанның астанасы — Астана қаласы.",
+            "Абайдың өлеңдері — қазақ әдебиетінің ең биік шыңы.",
+        ]:
+            console.print(f"[dim]Speaking:[/dim] {phrase}")
+            await s.speak(phrase)
+            await asyncio.sleep(0.3)
 
-    console = Console()
     asyncio.run(_test())

@@ -35,11 +35,13 @@ from loguru import logger
 OLLAMA_MODEL        = "qwen2.5:7b"          # Must be pulled via: ollama pull qwen2.5:7b
 OLLAMA_HOST         = "http://localhost:11434"
 REQUEST_TIMEOUT_S   = 120                    # Generous timeout for cold-start
-MAX_TOKENS          = 512                    # Cap response length for low latency
-TEMPERATURE         = 0.7                   # Balanced creativity / accuracy
+MAX_TOKENS          = 200                    # Cap response length — shorter = faster TTS start
+MIN_SENTENCE_CHARS  = 25                    # Don't yield tiny fragments to TTS
+TEMPERATURE         = 0.65                  # Slightly lower = more focused Kazakh answers
 TOP_P               = 0.9                   # Nucleus sampling
-SENTENCE_END_MARKS  = {".", "!", "?", "…", "!..", "?..",
-                        "۔", "。", "！", "？"}   # Punctuation for sentence splitting
+# Sentence-end markers — when the buffer contains one of these followed by a
+# space or end-of-buffer we yield the accumulated sentence to TTS.
+SENTENCE_END_MARKS = (".", "!", "?", "…", "!..", "?..")
 
 # ---------------------------------------------------------------------------
 # System Prompt — the heart of the agent's identity
@@ -177,23 +179,23 @@ class LLMEngine:
                 token_count += 1
                 sentence_buffer += token
 
-                # Yield a complete sentence whenever we hit an end-of-sentence marker
-                # This enables streaming TTS without waiting for the full response.
-                yielded = False
+                # Yield when we find a sentence-end marker followed by a space
+                # (or at end) AND the buffer is long enough to be worth speaking.
+                # Single-pass scan — no nested loops, no double-yield.
                 for marker in SENTENCE_END_MARKS:
-                    if marker in sentence_buffer:
-                        # Split at the LAST occurrence of a sentence-end marker
-                        # so we don't yield mid-sentence fragments.
-                        idx = max(sentence_buffer.rfind(m) for m in SENTENCE_END_MARKS
-                                  if m in sentence_buffer)
-                        complete_sentence = sentence_buffer[:idx + 1].strip()
-                        sentence_buffer   = sentence_buffer[idx + 1:]
-
-                        if complete_sentence:
-                            logger.debug(f"[LLM] → Sentence: {complete_sentence!r}")
-                            yield complete_sentence
-                        yielded = True
-                        break  # Recheck buffer on next token
+                    pos = sentence_buffer.find(marker)
+                    if pos == -1:
+                        continue
+                    # Check the character after the marker is a space or end-of-string
+                    after = pos + len(marker)
+                    if after < len(sentence_buffer) and sentence_buffer[after] not in (" ", "\n", "\t"):
+                        continue
+                    complete = sentence_buffer[:after].strip()
+                    sentence_buffer = sentence_buffer[after:].lstrip()
+                    if len(complete) >= MIN_SENTENCE_CHARS:
+                        logger.debug(f"[LLM] → Sentence: {complete!r}")
+                        yield complete
+                    break  # One yield per token-step; re-scan on next token
 
             # Flush any remaining text that didn't end with punctuation
             if sentence_buffer.strip():

@@ -40,7 +40,7 @@ from rich.text import Text
 from audio_capture import AudioCapture
 from knowledge_base import KnowledgeBase
 from llm_engine import LLMEngine
-from speaker import Pyttsx3Speaker, Speaker
+from speaker import MacSpeaker, Speaker
 from transcriber import Transcriber
 
 # ---------------------------------------------------------------------------
@@ -91,7 +91,7 @@ class ArchaiqPipeline:
         self.transcriber   = Transcriber()
         self.knowledge_base: Optional[KnowledgeBase] = None
         self.llm_engine    = LLMEngine()
-        self.speaker: Speaker = Pyttsx3Speaker()
+        self.speaker: Speaker = MacSpeaker()
 
     # -----------------------------------------------------------------------
     # Startup
