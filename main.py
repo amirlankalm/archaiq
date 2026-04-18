@@ -47,6 +47,7 @@ from rich.panel import Panel
 from rich.text import Text
 from rich.live import Live
 from rich.align import Align
+from rich.table import Table
 
 # --- Project modules ---
 from audio_capture import AudioCapture

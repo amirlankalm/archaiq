@@ -60,20 +60,22 @@ class PiperSpeaker(Speaker):
             return
             
         self._voice = await asyncio.to_thread(PiperVoice.load, self.model_path)
-        logger.success(f"[TTS] Piper Neural Voice loaded from {self.model_path}")
+        self._sample_rate = self._voice.config.sample_rate
+        logger.success(f"[TTS] Piper Neural Voice loaded (rate={self._sample_rate}Hz)")
 
     async def speak(self, text: str) -> None:
         """Synthesize text and play audio locally via sounddevice."""
         import re
         text = text.strip()
         # Clean text for the Neural TTS (Markdown chars break phonemes)
-        text = re.sub(r'[*_#]', '', text).strip()
+        text = re.sub(r'[*_#`\[\]()]', '', text).strip()
         
         if not text or len(text) < MIN_SPEAK_LENGTH or not self._voice:
             return
 
         import time
         import math
+        import numpy as np
         from rich.live import Live
         from rich.align import Align
         import sounddevice as sd
@@ -82,26 +84,19 @@ class PiperSpeaker(Speaker):
         colors = ["#ff7eb3", "#ff758c", "#ff7eb3", "#ff9ca7", "#ffc3a0", "#ffafbd"]
 
         try:
-            # Generate the audio raw float32 buffer directly
-            audio_stream = await asyncio.to_thread(self._voice.synthesize, text)
-            # synthesize returns an iterator, we just grab all audio for this sentence
-            # to keep it simple, or synthesize synchronously
+            # Synthesize all chunks into one contiguous float32 buffer
+            chunks = await asyncio.to_thread(
+                lambda: [c.audio_float_array for c in self._voice.synthesize(text)]
+            )
+            audio_f32 = np.concatenate(chunks)
         except Exception as exc:
-            logger.error(f"[TTS] Piper failed to synthesize: {exc}")
+            logger.error(f"[TTS] Piper synthesis failed: {exc}")
             return
             
         try:
-            # Piper synthesis logic returns a generator mapping chunks
-            audio_data = b""
-            for chunk in audio_stream:
-                audio_data += chunk.audio_int16_bytes
-            
-            import numpy as np
-            audio_array = np.frombuffer(audio_data, dtype=np.int16)
-            
             start_t = time.time()
-            duration = len(audio_array) / self._sample_rate
-            sd.play(audio_array, self._sample_rate)
+            duration = len(audio_f32) / self._sample_rate
+            sd.play(audio_f32, self._sample_rate)
             
             # Draw the animation while the audio is actively playing
             with Live(auto_refresh=False, transient=True) as live:
