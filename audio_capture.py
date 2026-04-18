@@ -132,14 +132,35 @@ class AudioCapture:
         audio = np.concatenate(self._frames, axis=0).astype(np.float32)
         duration_s = len(audio) / self.sample_rate
 
-        logger.info(
-            f"[Audio] Captured {duration_s:.2f}s of audio "
-            f"({len(audio)} samples)"
-        )
-
         if duration_s < MIN_DURATION_S:
             logger.warning(f"[Audio] Recording too short ({duration_s:.2f}s) — discarding.")
             return None
+
+        # -----------------------------
+        # WebRTC VAD Noise Filter
+        # -----------------------------
+        try:
+            import webrtcvad
+            vad = webrtcvad.Vad(3)  # Aggressive noise filtering
+            audio_pcm16 = (audio * 32767).astype(np.int16)
+            frame_len = int(self.sample_rate * 30 / 1000) # 30ms frames
+            speech_frames = 0
+            
+            for i in range(0, len(audio_pcm16) - frame_len, frame_len):
+                if vad.is_speech(audio_pcm16[i:i+frame_len].tobytes(), self.sample_rate):
+                    speech_frames += 1
+                    
+            # We need at least ~150ms of pure speech to wake the LLM
+            if speech_frames < 5:
+                logger.warning(f"[Audio] Discarding {duration_s:.2f}s of background noise / static (VAD rejected).")
+                return None
+        except ImportError:
+            logger.warning("[Audio] webrtcvad not installed, skipping silence rejection.")
+
+        logger.info(
+            f"[Audio] Captured {duration_s:.2f}s of true speech "
+            f"({len(audio)} samples)"
+        )
 
         return audio
 

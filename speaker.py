@@ -39,132 +39,104 @@ class Speaker(ABC):
     async def warm_up(self) -> None: pass
 
 
-# ---------------------------------------------------------------------------
-# MacSpeaker — macOS `say` subprocess
-# ---------------------------------------------------------------------------
-
-class MacSpeaker(Speaker):
+class PiperSpeaker(Speaker):
     """
-    Speaks text via `say` subprocess — isolated per sentence, async-safe.
-
-    With `Aru (kk_KZ)` Siri voice installed, Kazakh Cyrillic is pronounced
-    correctly at a natural, intelligible pace.
+    Speaks text via Piper TTS (ONNX, VITS-based neural TTS).
+    Using the Kazakh ISSAI high-fidelity model.
     """
+    def __init__(self, model_path="voices/kk_KZ-issai-high.onnx"):
+        self.model_path = model_path
+        self._voice = None
+        self._sample_rate = 22050  # Piper standard
 
-    # Priority order — first match wins
-    VOICE_PRIORITY = [
-        "Aru",           # kk_KZ — Kazakh Siri voice (installed on this machine)
-        "Milena",        # ru_RU — Russian Cyrillic fallback
-        "Yuri",          # ru_RU — Russian male fallback
-        "Katya",         # ru_RU
-        "Samantha",      # en_US — last resort
-    ]
-
-    def __init__(self, rate: int = 145):
-        """
-        rate: words-per-minute. 145 = natural conversational pace.
-              Slower than default (200) — sounds more human, easier to follow.
-        """
-        self._rate  = rate
-        self._voice = self._find_best_voice()
-        logger.info(f"[TTS] MacSpeaker ready — voice='{self._voice}', rate={rate} wpm")
-
-    def _find_best_voice(self) -> str:
-        """Scan `say -v ?` and return the highest-priority available voice."""
-        try:
-            out = subprocess.check_output(["say", "-v", "?"], text=True, timeout=5)
-            installed = [line.split()[0] for line in out.splitlines() if line.strip()]
-            for candidate in self.VOICE_PRIORITY:
-                for name in installed:
-                    if name.lower().startswith(candidate.lower()):
-                        logger.info(f"[TTS] Selected voice: '{name}'")
-                        return name
-        except Exception as exc:
-            logger.warning(f"[TTS] Could not query voices: {exc}")
-
-        logger.warning("[TTS] Falling back to 'Samantha' (English)")
-        return "Samantha"
+    async def warm_up(self) -> None:
+        """Load the ONNX model into memory natively."""
+        import os
+        from piper import PiperVoice
+        
+        if not os.path.exists(self.model_path):
+            logger.error(f"[TTS] Voice model not found at {self.model_path}.")
+            logger.error("Run: mkdir -p voices && cd voices && curl -O https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/kk/kk_KZ/issai/high/kk_KZ-issai-high.onnx && curl -O https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/kk/kk_KZ/issai/high/kk_KZ-issai-high.onnx.json")
+            return
+            
+        self._voice = await asyncio.to_thread(PiperVoice.load, self.model_path)
+        logger.success(f"[TTS] Piper Neural Voice loaded from {self.model_path}")
 
     async def speak(self, text: str) -> None:
-        """Speak *text*. Awaits until audio fully finishes — clean, sequential."""
+        """Synthesize text and play audio locally via sounddevice."""
+        import re
         text = text.strip()
-        if not text or len(text) < MIN_SPEAK_LENGTH:
+        # Clean text for the Neural TTS (Markdown chars break phonemes)
+        text = re.sub(r'[*_#]', '', text).strip()
+        
+        if not text or len(text) < MIN_SPEAK_LENGTH or not self._voice:
             return
 
         import time
         import math
         from rich.live import Live
         from rich.align import Align
+        import sounddevice as sd
         
         # Soft vibrant ElevenLabs-style gradient colors
         colors = ["#ff7eb3", "#ff758c", "#ff7eb3", "#ff9ca7", "#ffc3a0", "#ffafbd"]
 
         try:
-            proc = await asyncio.create_subprocess_exec(
-                "say",
-                "-v", self._voice,
-                "-r", str(self._rate),
-                text,
-                stdout=asyncio.subprocess.DEVNULL,
-                stderr=asyncio.subprocess.DEVNULL,
-            )
+            # Generate the audio raw float32 buffer directly
+            audio_stream = await asyncio.to_thread(self._voice.synthesize, text)
+            # synthesize returns an iterator, we just grab all audio for this sentence
+            # to keep it simple, or synthesize synchronously
+        except Exception as exc:
+            logger.error(f"[TTS] Piper failed to synthesize: {exc}")
+            return
+            
+        try:
+            # Piper synthesis logic returns a generator mapping chunks
+            audio_data = b""
+            for chunk in audio_stream:
+                audio_data += chunk.audio_int16_bytes
+            
+            import numpy as np
+            audio_array = np.frombuffer(audio_data, dtype=np.int16)
             
             start_t = time.time()
-            # transient=True erases the animation from terminal scrollback once completed
+            duration = len(audio_array) / self._sample_rate
+            sd.play(audio_array, self._sample_rate)
+            
+            # Draw the animation while the audio is actively playing
             with Live(auto_refresh=False, transient=True) as live:
-                while proc.returncode is None:
+                # Loop for the exact duration of the audio
+                while time.time() - start_t < duration:
                     t = time.time() - start_t
-                    # Pulsating radius based on sine wave
                     r = 8.0 + 2.5 * math.sin(t * 12)
                     
                     lines = []
                     for y in range(-8, 9):
                         row = ""
                         for x in range(-16, 17):
-                            d = math.sqrt(x*x + y*y*4)  # account for character height/width ratio
+                            d = math.sqrt(x*x + y*y*4)
                             if d <= r:
-                                # create gradient shading from core to edges
-                                if d < r * 0.4:
-                                    row += "█"
-                                elif d < r * 0.7:
-                                    row += "▓"
-                                elif d < r * 0.9:
-                                    row += "▒"
-                                else:
-                                    row += "░"
+                                if d < r * 0.4: row += "█"
+                                elif d < r * 0.7: row += "▓"
+                                elif d < r * 0.9: row += "▒"
+                                else: row += "░"
                             else:
                                 row += " "
                         lines.append(row)
                     
-                    # Cycle through colors over time
                     c_idx = int(t * 4) % len(colors)
                     color = colors[c_idx]
                     
-                    # Group as a single centered string
                     output = "\n".join(lines)
                     display_str = f"[{color}]{output}[/{color}]\n\n[bold cyan]🔊 Archaiq:[/bold cyan] {text}"
                     live.update(Align.center(display_str), refresh=True)
                     
-                    try:
-                        await asyncio.wait_for(proc.wait(), timeout=0.05)
-                    except asyncio.TimeoutError:
-                        pass
-
+                    await asyncio.sleep(0.05)
+                    
         except Exception as exc:
-            logger.error(f"[TTS] say command failed: {exc}")
+            logger.error(f"[TTS] Playback error: {exc}")
         finally:
-            # Leave just the subtitle on history without the big sphere
             console.print(f"[bold cyan]🔊 Archaiq:[/bold cyan] {text}")
-
-    async def warm_up(self) -> None:
-        """Pre-load the voice engine with a silent phrase."""
-        proc = await asyncio.create_subprocess_exec(
-            "say", "-v", self._voice, "-r", str(self._rate), "Сәлем",
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
-        await proc.wait()
-        logger.success(f"[TTS] Voice '{self._voice}' warmed up.")
 
 
 # ---------------------------------------------------------------------------
@@ -194,7 +166,7 @@ _speaker: Optional[Speaker] = None
 async def speak(text: str) -> None:
     global _speaker
     if _speaker is None:
-        _speaker = MacSpeaker()
+        _speaker = PiperSpeaker()
     await _speaker.speak(text)
 
 
@@ -203,7 +175,7 @@ async def speak(text: str) -> None:
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
     async def _test():
-        s = MacSpeaker()
+        s = PiperSpeaker()
         await s.warm_up()
         for phrase in [
             "Сәлем! Мен Архаиқпын.",
