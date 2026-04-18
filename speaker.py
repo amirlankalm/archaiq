@@ -64,10 +64,16 @@ class PiperSpeaker(Speaker):
         logger.success(f"[TTS] Piper Neural Voice loaded (rate={self._sample_rate}Hz)")
 
     async def speak(self, text: str) -> None:
-        """Synthesize text and play audio locally via sounddevice."""
+        """Synthesize text via Piper, write to temp WAV, play via afplay subprocess.
+        
+        Why afplay instead of sounddevice.play()?
+        sounddevice runs an audio callback thread that shares Python's GIL with
+        the Rich Live animation. The animation's rapid terminal I/O starves the
+        audio buffer → crackling/distortion. afplay is a completely separate
+        macOS process — zero GIL contention, crystal clear audio every time.
+        """
         import re
         text = text.strip()
-        # Clean text for the Neural TTS (Markdown chars break phonemes)
         text = re.sub(r'[*_#`\[\]()]', '', text).strip()
         
         if not text or len(text) < MIN_SPEAK_LENGTH or not self._voice:
@@ -75,16 +81,16 @@ class PiperSpeaker(Speaker):
 
         import time
         import math
+        import tempfile
         import numpy as np
+        import soundfile as sf
         from rich.live import Live
         from rich.align import Align
-        import sounddevice as sd
         
-        # Soft vibrant ElevenLabs-style gradient colors
         colors = ["#ff7eb3", "#ff758c", "#ff7eb3", "#ff9ca7", "#ffc3a0", "#ffafbd"]
 
+        # --- Step 1: Neural synthesis (runs on thread pool) ---
         try:
-            # Synthesize all chunks into one contiguous float32 buffer
             chunks = await asyncio.to_thread(
                 lambda: [c.audio_float_array for c in self._voice.synthesize(text)]
             )
@@ -92,16 +98,24 @@ class PiperSpeaker(Speaker):
         except Exception as exc:
             logger.error(f"[TTS] Piper synthesis failed: {exc}")
             return
-            
+
+        # --- Step 2: Write to temp WAV file ---
+        tmp = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
+        tmp_path = tmp.name
+        tmp.close()
+        sf.write(tmp_path, audio_f32, self._sample_rate)
+
+        # --- Step 3: Play via afplay subprocess (fully isolated) ---
         try:
-            start_t = time.time()
-            duration = len(audio_f32) / self._sample_rate
-            sd.play(audio_f32, self._sample_rate)
+            proc = await asyncio.create_subprocess_exec(
+                "afplay", tmp_path,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
             
-            # Draw the animation while the audio is actively playing
+            start_t = time.time()
             with Live(auto_refresh=False, transient=True) as live:
-                # Loop for the exact duration of the audio
-                while time.time() - start_t < duration:
+                while proc.returncode is None:
                     t = time.time() - start_t
                     r = 8.0 + 2.5 * math.sin(t * 12)
                     
@@ -126,11 +140,17 @@ class PiperSpeaker(Speaker):
                     display_str = f"[{color}]{output}[/{color}]\n\n[bold cyan]🔊 Archaiq:[/bold cyan] {text}"
                     live.update(Align.center(display_str), refresh=True)
                     
-                    await asyncio.sleep(0.05)
-                    
+                    try:
+                        await asyncio.wait_for(proc.wait(), timeout=0.05)
+                    except asyncio.TimeoutError:
+                        pass
+
         except Exception as exc:
             logger.error(f"[TTS] Playback error: {exc}")
         finally:
+            import os
+            try: os.unlink(tmp_path)
+            except OSError: pass
             console.print(f"[bold cyan]🔊 Archaiq:[/bold cyan] {text}")
 
 
