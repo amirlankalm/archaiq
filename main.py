@@ -80,7 +80,7 @@ console = Console()
 # Configuration
 # ---------------------------------------------------------------------------
 DATA_DIR = "./data"              # Local cultural documents for RAG ingestion
-RESET_KB = False                 # Set True to force re-embed all documents
+RESET_KB = True                  # Force re-embed — new data files added
 
 
 # ---------------------------------------------------------------------------
