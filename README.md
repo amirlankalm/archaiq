@@ -1,126 +1,82 @@
-# Archaiq — Қазақ Дауысты AI Роботы 🤖
+# Archaiq / Архайқ — AI Robot for World Robotics Olympiad 🤖🇰🇿
 
-> **Fully offline, voice-to-voice Kazakh cultural AI for robotics competitions.**
-> Runs entirely on MacBook Pro M4 · 16 GB Unified Memory · No internet required.
+*(Scroll down for Russian version / Русская версия ниже)*
 
----
-
-## Architecture
-
-```
-🎤 Microphone
-     ↓  (sounddevice 16kHz)
-audio_capture.py
-     ↓  (NumPy float32 array)
-transcriber.py  ←  mlx-whisper (Metal ANE)  →  Kazakh transcript
-     ↓
-knowledge_base.py  ←  ChromaDB + sentence-transformers (MPS)  →  RAG context
-     ↓
-llm_engine.py  ←  Ollama qwen2.5:7b (Metal GPU)  →  streaming Kazakh sentences
-     ↓  (sentence by sentence — pipelined with TTS)
-speaker.py  ←  pyttsx3 / NSSpeechSynthesizer  →  🔊 Audio output
-```
-
-### Memory Budget (12 GB usable)
-
-| Component | Model | VRAM |
-|-----------|-------|------|
-| Whisper large-v3-turbo | mlx-whisper (ANE) | ~800 MB |
-| Qwen 2.5 7B Q4_K_M | Ollama Metal | ~4.5 GB |
-| Sentence Transformer | MPS | ~420 MB |
-| ChromaDB index | RAM | ~50 MB |
-| **Total** | | **~6 GB** |
+**Archaiq** is a fully offline, voice-to-voice Kazakh cultural AI assistant designed specifically for robotics competitions like the **World Robotics Olympiad (WRO)**. It runs entirely on a MacBook Pro M4 (Apple Silicon) without requiring any internet connection. 
 
 ---
 
-## Quick Start
+## 🇬🇧 English Description
 
-### 0. Prerequisites
+### 🌟 Core Idea
+The main concept behind Archaiq is to create a fast, local, and culturally aware voice assistant. Most modern AI assistants require cloud connectivity and struggle with the Kazakh language. Archaiq operates 100% locally, processing voice input, retrieving culturally relevant knowledge (like history and proverbs), and speaking back in natural Kazakh. This makes it a perfect interactive module for a robotics exhibition.
 
-```bash
-# Ollama must be running with qwen2.5:7b
-ollama run qwen2.5:7b
-```
+### ⚙️ Technology Stack
+We use a pipeline of optimized, state-of-the-art AI models:
+- **ASR (Speech-to-Text)**: `mlx-whisper` (Whisper large-v3-turbo) running directly on the Apple Neural Engine for fast Kazakh voice recognition.
+- **RAG (Knowledge Base)**: `ChromaDB` paired with `sentence-transformers` for vector search over local cultural documents (e.g., Abay's words, history).
+- **LLM (Brain)**: `qwen2.5:7b` served locally via `Ollama` for fast, intelligent, and context-aware responses.
+- **TTS (Text-to-Speech)**: Native macOS voice synthesis (`MacSpeaker`) or `pyttsx3` pipelined to speak sentence-by-sentence as the LLM generates them, minimizing latency.
 
-### 1. Create Python Environment
+### 🏗️ Architecture
+The system is an asynchronous event loop that works in the following sequence:
+1. **Audio Capture**: Push-to-talk microphone recording via `sounddevice`.
+2. **Transcription**: Audio is instantly converted to Kazakh text by `mlx-whisper`.
+3. **Retrieval**: The text is used to query the local vector database (`ChromaDB`) to fetch relevant context files.
+4. **Generation**: The prompt + context is sent to the LLM (`Ollama` + `Qwen`).
+5. **Speech**: As the LLM streams the output text, it is immediately spoken aloud by the TTS Engine.
 
-```bash
-cd archaiq
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-```
+### 💻 System Requirements & Memory Budget
+- **Hardware:** MacBook Pro M4 (or other Apple Silicon) with at least 16GB Unified Memory.
+- **Memory Footprint:** ~6GB total (Ollama ~4.5GB, Whisper ~800MB, ST ~420MB, ChromaDB ~50MB).
 
-### 2. Add Cultural Documents
-
-Drop `.txt` or `.pdf` files into the `./data/` directory.
-Two seed files are included:
-- `data/qazaqstan_tarihy.txt` — Kazakh history overview
-- `data/makal_matel.txt` — Proverbs and traditions
-
-### 3. Run the Robot
-
-```bash
-python main.py
-```
-
-### First Launch Behaviour
-1. Ollama health check.
-2. RAG indexing (ChromaDB creates `./chroma_db/` on first run, ~30s).
-3. Whisper model loads into ANE/GPU (~3s after first download).
-4. Push-to-talk loop starts.
-
----
-
-## Module Reference
-
-| File | Purpose |
-|------|---------|
-| `main.py` | Async orchestrator, latency reporter |
-| `audio_capture.py` | Push-to-talk mic via sounddevice |
-| `transcriber.py` | mlx-whisper Kazakh ASR |
-| `knowledge_base.py` | ChromaDB RAG with sentence-transformers |
-| `llm_engine.py` | Ollama streaming client + Kazakh system prompt |
-| `speaker.py` | Hot-swappable TTS (pyttsx3 MVP, Kokoro stub) |
+### 🚀 Quick Start
+1. Start Ollama: `ollama run qwen2.5:7b`
+2. Prepare environment:
+   ```bash
+   python3 -m venv .venv
+   source .venv/bin/activate
+   pip install -r requirements.txt
+   ```
+3. Add custom data: Drop `.txt` or `.pdf` files into the `./data/` folder.
+4. Run the robot: `python main.py`
+5. Use `[ENTER]` to start and stop recording your voice.
 
 ---
 
-## Testing Individual Modules
+## 🇷🇺 Описание на Русском
 
-```bash
-# Test knowledge base
-python knowledge_base.py --data ./data --query "Қазақстанның тарихы туралы"
+### 🌟 Основная идея
+**Archaiq** — это голосовой ИИ-робот на казахском языке, работающий полностью автономно (без интернета). Проект разработан специально для соревнований по робототехнике, таких как **World Robotics Olympiad (WRO)**. Большинство голосовых помощников требуют подключения к сети и плохо поддерживают казахский язык. Archaiq решает эту проблему: он "слушает" пользователя, находит информацию в локальной базе знаний (история Казахстана, слова назидания Абая) и отвечает голосом в реальном времени.
 
-# Test LLM (Ollama must be running)
-python llm_engine.py --query "Домбыра туралы айт"
+### ⚙️ Технологический стек
+Проект использует оптимизированные локальные нейросети:
+- **Распознавание речи (ASR)**: `mlx-whisper` (Whisper large-v3-turbo), работающий на процессорах Apple (Metal/ANE) для мгновенного перевода голоса в текст на казахском.
+- **База знаний (RAG)**: векторная база данных `ChromaDB` и `sentence-transformers` для поиска по локальным документам.
+- **Мозговой центр (LLM)**: языковая модель `qwen2.5:7b`, запущенная локально через `Ollama`.
+- **Синтез речи (TTS)**: встроенный синтезатор macOS (`MacSpeaker` или `pyttsx3`), который начинает озвучивать текст по предложениям, не дожидаясь полного ответа от LLM (pipelining), что сводит задержку к минимуму.
 
-# Test TTS
-python speaker.py
+### 🏗️ Архитектура (Как это работает)
+Система работает как непрерывный асинхронный цикл:
+1. **Запись**: Пользователь нажимает кнопку и говорит в микрофон.
+2. **Распознавание**: Звук быстро переводится в текст через нейросеть `mlx-whisper`.
+3. **Поиск контекста**: Текст передается в `ChromaDB`, чтобы найти актуальные факты из загруженных `.txt` и `.pdf` документов.
+4. **Генерация ответа**: Текст пользователя и найденные факты отправляются в LLM (`Ollama`).
+5. **Озвучка**: По мере того как LLM генерирует слова, они сразу же озвучиваются вслух через систему синтеза речи.
 
-# Test ASR with a .wav file
-python transcriber.py path/to/audio.wav
+### 💻 Системные требования и память
+- **Оборудование:** MacBook Pro с чипом Apple Silicon (M1/M2/M3/M4) и 16 ГБ объединенной памяти.
+- **Расход памяти:** около ~6 ГБ суммарно (Ollama ~4.5 ГБ, Whisper ~800 МБ, RAG ~420 МБ, ChromaDB ~50 МБ).
 
-# Test microphone capture
-python audio_capture.py
-```
-
----
-
-## Upgrading TTS
-
-To swap from pyttsx3 to Kokoro neural TTS:
-1. `pip install kokoro-onnx`
-2. In `main.py`: change `Pyttsx3Speaker()` → `KokoroSpeaker()`
-3. Done — no other changes required.
-
----
-
-## Troubleshooting
-
-| Symptom | Fix |
-|---------|-----|
-| `ollama: command not found` | Add `/usr/local/bin` to PATH |
-| Whisper outputs Russian | Confirm `language="kk"` in transcriber.py |
-| High memory usage | Reduce `MAX_TOKENS` in llm_engine.py |
-| Slow first response | Run `python main.py` once before the demo to warm caches |
-| No Kazakh voice in TTS | Install Aizhan voice in macOS System Preferences → Spoken Content |
+### 🚀 Быстрый старт
+1. Запустите Ollama с нужной моделью: `ollama run qwen2.5:7b`
+2. Настройте Python-среду:
+   ```bash
+   cd archaiq
+   python3 -m venv .venv
+   source .venv/bin/activate
+   pip install -r requirements.txt
+   ```
+3. Загрузите `.txt` или `.pdf` файлы в папку `./data/` для добавления знаний.
+4. Запустите скрипт: `python main.py`
+5. Нажмите `[ENTER]` для начала и остановки записи голоса!
