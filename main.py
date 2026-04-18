@@ -52,7 +52,7 @@ from rich.align import Align
 from audio_capture import AudioCapture
 from knowledge_base import KnowledgeBase
 from llm_engine import LLMEngine
-from speaker import MacSpeaker, Speaker
+from speaker import PiperSpeaker as Speaker
 from transcriber import Transcriber
 
 # ---------------------------------------------------------------------------
@@ -103,7 +103,7 @@ class ArchaiqPipeline:
         self.transcriber   = Transcriber()
         self.knowledge_base: Optional[KnowledgeBase] = None
         self.llm_engine    = LLMEngine()
-        self.speaker: Speaker = MacSpeaker()
+        self.speaker       = Speaker()
 
     # -----------------------------------------------------------------------
     # Startup
@@ -111,73 +111,96 @@ class ArchaiqPipeline:
 
     async def startup(self) -> bool:
         """
-        Initialise all subsystems with a clean, animated loading orb.
+        Initialise all subsystems with a deeply rich, animated Cyberpunk loading TUI.
         Returns False if any critical check fails.
         """
-        colors = ["#ff7eb3", "#ff758c", "#ff7eb3", "#ff9ca7", "#ffc3a0", "#ffafbd"]
+        ARCHAIQ_LOGO = r"""[bold cyan]
+    ___    ____  ________  _____    ________ 
+   /   |  / __ \/ ____/ / / /   |  /  _/ __ \
+  / /| | / /_/ / /   / /_/ / /| |  / // / / /
+ / ___ |/ _, _/ /___/ __  / ___ | / // /_/ / 
+/_/  |_/_/ |_|\____/_/ /_/_/  |_/___/\___\_\ 
+        [/bold cyan][dim]- ҚАЗАҚ ДАУЫСТЫ AI РОБОТЫ -[/dim]
+"""
         start_t = time.time()
         
-        status_text = "Жүйе іске қосылуда..."
+        status_steps = [
+            ("Ollama Моделі (Brain) тексерілуде...", False),
+            ("RAG Білім қоры сіңірілуде...", False),
+            ("Whisper VAD модулі (Ears) қосылуда...", False),
+            ("Piper Neural TTS (Voice) жылытылуда...", False)
+        ]
+        
         startup_failed = False
         error_msg = ""
+        current_step_idx = 0
         
         with Live(auto_refresh=False, transient=True) as live:
-            # We spin up a background task to drive the animation so we can await the actual loading tasks.
             async def animate_loader():
-                nonlocal status_text
+                # Runs a 30 FPS render loop for the UI
+                spinners = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
                 while not startup_done:
                     t = time.time() - start_t
-                    r = 8.0 + 2.5 * math.sin(t * 12)
+                    frame = int(t * 15)
                     
-                    lines = []
-                    for y in range(-8, 9):
-                        row = ""
-                        for x in range(-16, 17):
-                            d = math.sqrt(x*x + y*y*4)
-                            if d <= r:
-                                if d < r * 0.4: row += "█"
-                                elif d < r * 0.7: row += "▓"
-                                elif d < r * 0.9: row += "▒"
-                                else: row += "░"
-                            else:
-                                row += " "
-                        lines.append(row)
-                        
-                    c_idx = int(t * 4) % len(colors)
-                    color = colors[c_idx]
+                    # Generative animated cyberpunk wave
+                    wave_len = 25
+                    wave_pos = int((t * 20) % wave_len)
+                    bar = ["-"] * wave_len
+                    for i in range(5):
+                        idx = (wave_pos - i) % wave_len
+                        bar[idx] = "█" if i == 0 else ("▓" if i == 1 else ("▒" if i == 2 else ("░" if i == 3 else "-")))
+                    progress = f"[magenta] [{' '.join(bar)}] [/magenta]"
+
+                    lines = [ARCHAIQ_LOGO, ""]
                     
-                    output = "\n".join(lines)
-                    display_str = f"[{color}]{output}[/{color}]\n\n[bold white]{status_text}[/bold white]"
-                    live.update(Align.center(display_str), refresh=True)
-                    await asyncio.sleep(0.05)
+                    for i, (text, done) in enumerate(status_steps):
+                        if i < current_step_idx:
+                            lines.append(f"  [bold green]✓[/bold green] [dim]{text}[/dim]")
+                        elif i == current_step_idx:
+                            spin = spinners[frame % len(spinners)]
+                            lines.append(f"  [bold cyan]{spin}[/bold cyan] [bold white]{text}[/bold white] {progress}")
+                        else:
+                            lines.append(f"  [dim]· {text}[/dim]")
+
+                    display_str = "\n".join(lines)
+                    live.update(Panel(display_str, border_style="cyan", padding=(1, 4)), refresh=True)
+                    await asyncio.sleep(0.033) # 30 FPS
 
             startup_done = False
             anim_task = asyncio.create_task(animate_loader())
             
             try:
-                # 1. Ollama health check
-                status_text = "Ollama моделі тексерілуде (qwen2.5:7b)..."
+                # Step 0
                 ok = await self.llm_engine.health_check()
                 if not ok:
                     startup_failed = True
                     error_msg = "❌ Ollama is not running or model is missing. Run: ollama run qwen2.5:7b"
                     return False
+                status_steps[0] = (status_steps[0][0], True)
+                current_step_idx += 1
+                await asyncio.sleep(0.3) # Artificial pause for UI aesthetics
                     
-                # 2. RAG Knowledge base
-                status_text = "Білiм қоры жүктелуде (RAG)..."
-                # To avoid blocking the event loop and freezing the animation, run KB setup in a thread:
+                # Step 1
                 self.knowledge_base = KnowledgeBase()
                 if RESET_KB:
                     await asyncio.to_thread(self.knowledge_base.reset)
                 await asyncio.to_thread(self.knowledge_base.ingest_directory, DATA_DIR)
+                status_steps[1] = (status_steps[1][0], True)
+                current_step_idx += 1
+                await asyncio.sleep(0.3)
                 
-                # 3. Whisper ASR
-                status_text = "Дауыс тану жүйесі қосылуда (Whisper)..."
+                # Step 2
                 await self.transcriber.warm_up()
+                status_steps[2] = (status_steps[2][0], True)
+                current_step_idx += 1
+                await asyncio.sleep(0.3)
                 
-                # 4. TTS Speaker
-                status_text = "Сөйлеу жүйесі бапталуда (TTS)..."
+                # Step 3
                 await self.speaker.warm_up()
+                status_steps[3] = (status_steps[3][0], True)
+                current_step_idx += 1
+                await asyncio.sleep(0.3)
                 
             finally:
                 startup_done = True
