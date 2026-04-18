@@ -91,7 +91,13 @@ class MacSpeaker(Speaker):
         if not text or len(text) < MIN_SPEAK_LENGTH:
             return
 
-        console.print(f"[bold cyan]🔊 Archaiq:[/bold cyan] {text}")
+        import time
+        import math
+        from rich.live import Live
+        from rich.align import Align
+        
+        # Soft vibrant ElevenLabs-style gradient colors
+        colors = ["#ff7eb3", "#ff758c", "#ff7eb3", "#ff9ca7", "#ffc3a0", "#ffafbd"]
 
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -102,9 +108,53 @@ class MacSpeaker(Speaker):
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
             )
-            await proc.wait()
+            
+            start_t = time.time()
+            # transient=True erases the animation from terminal scrollback once completed
+            with Live(auto_refresh=False, transient=True) as live:
+                while proc.returncode is None:
+                    t = time.time() - start_t
+                    # Pulsating radius based on sine wave
+                    r = 8.0 + 2.5 * math.sin(t * 12)
+                    
+                    lines = []
+                    for y in range(-8, 9):
+                        row = ""
+                        for x in range(-16, 17):
+                            d = math.sqrt(x*x + y*y*4)  # account for character height/width ratio
+                            if d <= r:
+                                # create gradient shading from core to edges
+                                if d < r * 0.4:
+                                    row += "█"
+                                elif d < r * 0.7:
+                                    row += "▓"
+                                elif d < r * 0.9:
+                                    row += "▒"
+                                else:
+                                    row += "░"
+                            else:
+                                row += " "
+                        lines.append(row)
+                    
+                    # Cycle through colors over time
+                    c_idx = int(t * 4) % len(colors)
+                    color = colors[c_idx]
+                    
+                    # Group as a single centered string
+                    output = "\n".join(lines)
+                    display_str = f"[{color}]{output}[/{color}]\n\n[bold cyan]🔊 Archaiq:[/bold cyan] {text}"
+                    live.update(Align.center(display_str), refresh=True)
+                    
+                    try:
+                        await asyncio.wait_for(proc.wait(), timeout=0.05)
+                    except asyncio.TimeoutError:
+                        pass
+
         except Exception as exc:
             logger.error(f"[TTS] say command failed: {exc}")
+        finally:
+            # Leave just the subtitle on history without the big sphere
+            console.print(f"[bold cyan]🔊 Archaiq:[/bold cyan] {text}")
 
     async def warm_up(self) -> None:
         """Pre-load the voice engine with a silent phrase."""
