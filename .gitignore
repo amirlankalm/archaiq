@@ -17,3 +17,8 @@ chroma_db/
 
 # macOS
 .DS_Store
+voices/*.onnx
+voices/*.onnx.json
+chroma_db/
+.venv/
+__pycache__/
